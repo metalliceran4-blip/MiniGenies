@@ -1,0 +1,76 @@
+name: Android APK
+
+# Fabrique l'application Android (APK) de chaque version publiée, avec le même numéro que la version Windows.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version à fabriquer (exemple : v3.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Télécharger les sources Android de la version
+        run: |
+          mkdir -p work && cd work
+          ok=0
+          for i in $(seq 1 20); do
+            if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'MiniGenies_Android_src_*.zip' --clobber; then ok=1; break; fi
+            echo "Sources pas encore disponibles ($i/20), nouvelle tentative dans 15 s..."
+            sleep 15
+          done
+          if [ "$ok" != "1" ]; then echo "::error::Aucun fichier MiniGenies_Android_src_*.zip dans la version $TAG."; exit 1; fi
+          unzip -q MiniGenies_Android_src_*.zip
+          echo "VER=$(tr -d '\r\n ' < VERSION.txt)" >> "$GITHUB_ENV"
+          echo "Version : $(cat VERSION.txt)"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Clé de signature
+        env:
+          KS: ${{ secrets.MG_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KS" ]; then echo "::error::Clé de signature absente : lancez ANDROID_PREPARER.bat une fois sur le PC."; exit 1; fi
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/minigenies.p12"
+
+      - name: Compiler l'APK
+        working-directory: work/android
+        env:
+          MG_KEYSTORE: ${{ runner.temp }}/minigenies.p12
+          MG_STORE_PASSWORD: ${{ secrets.MG_STORE_PASSWORD }}
+          MG_KEY_ALIAS: ${{ secrets.MG_KEY_ALIAS }}
+        run: gradle --no-daemon assembleRelease
+
+      - name: Vérifier et nommer l'APK
+        run: |
+          APK=work/android/app/build/outputs/apk/release/app-release.apk
+          ls -l "$APK"
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$BT/apksigner" verify --print-certs "$APK"
+          cp "$APK" "MiniGenies_Android_v$VER.apk"
+          ls -l MiniGenies_Android_v*.apk
+
+      - name: Joindre l'APK à la version
+        run: gh release upload "$TAG" "MiniGenies_Android_v$VER.apk" --clobber --repo "$GITHUB_REPOSITORY"
