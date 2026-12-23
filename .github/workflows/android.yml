@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Version à fabriquer (exemple : v3.4.1)"
+        description: "Version à fabriquer (exemple : v3.5.0)"
         required: true
 
 permissions:
